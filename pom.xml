@@ -142,5 +142,32 @@
              </plugin>
          </plugins>
       </pluginManagement>
+      <plugins>
+         <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-enforcer-plugin</artifactId>
+            <version>3.7.0</version>
+            <executions>
+               <execution>
+                  <id>enforce-pinned-versions</id>
+                  <goals>
+                     <goal>enforce</goal>
+                  </goals>
+                  <configuration>
+                     <rules>
+                        <!-- Every plugin the build runs, including Maven's default ones, declares its version -->
+                        <requirePluginVersions/>
+                        <!-- No version ranges, LATEST, RELEASE or snapshots, other than this project's modules -->
+                        <banDynamicVersions>
+                           <ignores>
+                              <ignore>pt.arquivo:*</ignore>
+                           </ignores>
+                        </banDynamicVersions>
+                     </rules>
+                  </configuration>
+               </execution>
+            </executions>
+         </plugin>
+      </plugins>
    </build>
 </project>
