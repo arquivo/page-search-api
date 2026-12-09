@@ -40,7 +40,6 @@ import pt.arquivo.services.SearchResults;
 import pt.arquivo.services.SearchService;
 import pt.arquivo.services.SearchServiceConfiguration;
 import pt.arquivo.services.Timeline;
-import pt.arquivo.services.cdx.CDXSearchService;
 import pt.arquivo.utils.URLNormalizers;
 import pt.arquivo.utils.Utils;
 
@@ -97,21 +96,6 @@ public class SolrSearchService implements SearchService {
     @Value("${searchpages.solr.timeallowed.ms:60000}")
     private int timeAllowed = 60000;
 
-    /**
-     * Used by queryByUrl to resolve a document's collection. Optional: when CDX isn't wired in (or not
-     * configured), queryByUrl just reports the document as not found.
-     */
-    @Autowired(required = false)
-    private CDXSearchService cdxSearchService;
-
-    /**
-     * Timeout (ms) for the CDX lookup queryByUrl uses to resolve a document's collection. Kept short and separate
-     * from the general CDX timeouts (see CDXSearchService). A slow/failed lookup means the document is reported
-     * as not found - CDX is the only way queryByUrl resolves a collection.
-     */
-    @Value("${searchpages.queryByUrl.cdx.timeout.ms:1000}")
-    private int queryByUrlCdxTimeoutMs = 1000;
-
     private YearVolumes yearVolumes;
 
     private TimelineService timelineService;
@@ -158,13 +142,6 @@ public class SolrSearchService implements SearchService {
     synchronized void setYearVolumes(YearVolumes yearVolumes) {
         this.yearVolumes = yearVolumes;
         this.timelineService = null;
-    }
-
-    /**
-     * Lets the tests inject a CDXSearchService double, without going through Spring.
-     */
-    void setCdxSearchService(CDXSearchService cdxSearchService) {
-        this.cdxSearchService = cdxSearchService;
     }
 
     /**
@@ -254,6 +231,78 @@ public class SolrSearchService implements SearchService {
     }
 
     /**
+     * Adds the filters of the collection, from/to and siteSearch requests. Each of them is a property of a capture, and
+     * a document holds many captures, so a document can match every filter separately without any of its captures
+     * matching all of them; getSearchResultfromSolrDocument drops those documents, and parseQueryResponse counts them
+     * as omitted. To avoid that, a time range is tied to the capture it describes where the index allows it, in this
+     * order of preference (the other filters are then applied to the document as a whole):
+     * <ol>
+     * <li>to a host or its subdomains (the attributeHashDay key of the site filters, one per host), or to a URL
+     * (a regular expression on surtTimestampCollection, whose values start with the SURT and the timestamp);</li>
+     * <li>to the collections (their attributeHashDay keys), unless one of them ends in "*";</li>
+     * <li>to nothing: capturedTimestamps, the time of every capture.</li>
+     * </ol>
+     * The time of an attributeHashDay key is a whole day, so the range is also applied to capturedTimestamps, which
+     * has the exact time of every capture. See pages/capture-fields-contract.md of arquivo-solr-tools.
+     */
+    void addCaptureFilters(SolrQuery solrQuery, SearchQuery searchQuery) {
+        String[] collections = searchQuery.isSearchByCollection() ? searchQuery.getCollection() : null;
+        List<SiteSearchFilter> sites = searchQuery.isSearchBySite()
+                ? SiteSearchFilter.parseAll(searchQuery.getSite())
+                : new ArrayList<SiteSearchFilter>();
+        String from = searchQuery.isTimeBoundedQuery() && searchQuery.getFrom() != null
+                ? Utils.canocalizeTimestamp(searchQuery.getFrom()) : null;
+        String to = searchQuery.isTimeBoundedQuery() && searchQuery.getTo() != null
+                ? Utils.canocalizeTimestamp(searchQuery.getTo()) : null;
+
+        boolean sitesDone = false;
+        boolean collectionsDone = false;
+        if (from != null || to != null) {
+            // a site is tied to the time of its captures by its host key, or by the URL prefix of the capture
+            boolean sitesHaveKeys = !sites.isEmpty()
+                    && sites.stream().allMatch(site -> site.attributeKey() != null || site.urlPrefix() != null);
+            boolean collectionsHaveKeys = collections != null && Arrays.stream(collections).noneMatch(c -> c.endsWith("*"));
+
+            if (sitesHaveKeys) {
+                solrQuery.addFilterQuery(sites.stream()
+                        .map(site -> site.attributeKey() != null
+                                ? CaptureFields.attributeRange(site.attributeKey(), from, to)
+                                : CaptureFields.urlPrefixRange(site.urlPrefix(), from, to))
+                        .collect(Collectors.joining(" OR ")));
+                sitesDone = true;
+            } else if (collectionsHaveKeys) {
+                solrQuery.addFilterQuery(Arrays.stream(collections)
+                        .map(collection -> CaptureFields.attributeRange("C:" + collection, from, to))
+                        .collect(Collectors.joining(" OR ")));
+                collectionsDone = true;
+            }
+
+            solrQuery.addFilterQuery("capturedTimestamps:["
+                    + (from == null ? "*" : ClientUtils.escapeQueryChars(Utils.timestampToSolrDate(from))) + " TO "
+                    + (to == null ? "*" : ClientUtils.escapeQueryChars(Utils.timestampToSolrDate(to))) + "]");
+        }
+
+        if (collections != null && !collectionsDone) {
+            boolean multipleCollection = false;
+            StringBuilder stringBuilder = new StringBuilder();
+            // "collections:" is repeated per term (like the "type" filter), not just once at the start: a bare
+            // " OR <term>" without the field name would evaluate that term against the default query field instead
+            // of "collections".
+            for (String collection : collections) {
+                if (multipleCollection)
+                    stringBuilder.append(" OR ");
+                stringBuilder.append("collections:").append(collectionFilterTerm(collection));
+                multipleCollection = true;
+            }
+            solrQuery.addFilterQuery(stringBuilder.toString());
+        }
+
+        if (!sites.isEmpty() && !sitesDone) {
+            solrQuery.addFilterQuery(SiteSearchFilter.toFilterQuery(sites));
+        }
+    }
+
+    /**
      * Converts the API request into an appropriate Solr query.
      * @param searchQuery
      * @return
@@ -277,41 +326,8 @@ public class SolrSearchService implements SearchService {
         // Never surface blocked content
         solrQuery.addFilterQuery("-blocked:1");
 
-        // Handle collection request:
-        if (searchQuery.isSearchByCollection()) {
-            boolean multipleCollection = false;
-            StringBuilder stringBuilder = new StringBuilder();
-            // "collections:" is repeated per term (like the "type" filter below), not just once at the start: a
-            // bare " OR <term>" without the field name would evaluate that term against the default query field
-            // instead of "collections".
-            for (String collection : searchQuery.getCollection()) {
-                if (multipleCollection)
-                    stringBuilder.append(" OR ");
-                stringBuilder.append("collections:").append(collectionFilterTerm(collection));
-                multipleCollection = true;
-            }
-            solrQuery.addFilterQuery(stringBuilder.toString());
-        }
-
-        // Handle to/from request
-        if (searchQuery.isTimeBoundedQuery()) {
-            if (searchQuery.getFrom() != null) {
-                solrQuery.addFilterQuery("dateLatest:[ "
-                        + ClientUtils.escapeQueryChars(Utils.timestampToSolrDate(searchQuery.getFrom())) + " TO * ]");
-            }
-            if (searchQuery.getTo() != null) {
-                solrQuery.addFilterQuery("dateOldest:[ * TO "
-                        + ClientUtils.escapeQueryChars(Utils.timestampToSolrDate(searchQuery.getTo())) + "]");
-            }
-        }
-
-        // Handle siteSearch request
-        if (searchQuery.isSearchBySite()) {
-            List<SiteSearchFilter> siteFilters = SiteSearchFilter.parseAll(searchQuery.getSite());
-            if (!siteFilters.isEmpty()) {
-                solrQuery.addFilterQuery(SiteSearchFilter.toFilterQuery(siteFilters));
-            }
-        }
+        // Handle the collection, to/from and siteSearch requests, which describe the captures of a document
+        addCaptureFilters(solrQuery, searchQuery);
 
         // Handle titleSearch request
         if (searchQuery.isSearchByTitle()) {
@@ -429,7 +445,7 @@ public class SolrSearchService implements SearchService {
 
         // Optimization: Make sure we only ask the fields we need.
         // At most we'll only need these fields from Solr:
-        String[] fieldsArray = new String[] { "id", "type", "urlTimestamp", "titleString", "language",
+        String[] fieldsArray = new String[] { "id", "type", "surtTimestampCollection", "titleString", "language",
                 "languageConfidence" };
         Hashtable<String, Boolean> fieldInclusivity = new Hashtable<String, Boolean>();
         Boolean needsSnippet = true; // Snippet is different, we'll handle it separately
@@ -441,8 +457,8 @@ public class SolrSearchService implements SearchService {
                 fieldInclusivity.put(fieldsArray[i], false);
             }
 
-            // We always need urlTimestamp, it's where we get the collection, url and timestamp
-            fieldInclusivity.put("urlTimestamp", true);
+            // We always need surtTimestampCollection, it's where we get the collection, url and timestamp
+            fieldInclusivity.put("surtTimestampCollection", true);
 
             needsSnippet = false;
             for (String field : requestedFields) {
@@ -794,46 +810,47 @@ public class SolrSearchService implements SearchService {
     }
 
     /**
-     * Extracts the collection from a string in the format collection/timestamp/surt (as returned by the Solr field urlTimestamp)
+     * Extracts the collection from a string in the format "surt timestamp collection" (as returned by the Solr field
+     * surtTimestampCollection). The SURT never has a space (they are written %20) and the timestamp has 14 digits, the
+     * rest of the value is the collection.
      *
      * @param tu
      * @return String
      */
     String timestampSurtToCollection(String tu) {
-        return tu.substring(0, tu.indexOf("/"));
+        return tu.substring(tu.indexOf(' ', tu.indexOf(' ') + 1) + 1);
     }
 
     /**
-     * Extracts the timestamp from a string in the format collection/timestamp/surt (as returned by the Solr field urlTimestamp)
+     * Extracts the timestamp from a string in the format "surt timestamp collection" (as returned by the Solr field surtTimestampCollection)
      *
      * @param tu
      * @return String
      */
     String timestampSurtToTimestamp(String tu) {
-        String r = tu.substring(tu.indexOf("/") + 1);
-        return r.substring(0, r.indexOf("/"));
+        int first = tu.indexOf(' ');
+        return tu.substring(first + 1, tu.indexOf(' ', first + 1));
     }
 
     /**
-     * Extracts the surt from a string in the format collection/timestamp/surt (as returned by the Solr field urlTimestamp)
+     * Extracts the surt from a string in the format "surt timestamp collection" (as returned by the Solr field surtTimestampCollection)
      *
      * @param tu
      * @return String
      */
     String timestampSurtToSurt(String tu) {
-        String r = tu.substring(tu.indexOf("/") + 1);
-        return r.substring(r.indexOf("/") + 1);
+        return tu.substring(0, tu.indexOf(' '));
     }
 
     /**
-     * Given a list of strings in the format collection/timestamp/surt (as returned by the Solr field urlTimestamp),
+     * Given a list of strings in the format "surt timestamp collection" (as returned by the Solr field surtTimestampCollection),
      * will filter out entries that do not match the user query, i.e., timestamp outside to/from range, surt doesn't match
      * siteSearch or collection doesn't match collection search
      *
      */
     List<Object> filterUrlTimestamps(List <Object> urlstimestamps, Long to, Long from, List<SiteSearchFilter> siteSearchFilters, String[] collectionSearch){
                 urlstimestamps = urlstimestamps.stream()
-                        .filter(u -> ((String) u).indexOf("/") >= 0)
+                        .filter(u -> ((String) u).indexOf(' ') >= 0)
                         .collect(Collectors.toList());
 
                 // Filter out urltimestamps from wrong URLs if siteSearch was made
@@ -866,7 +883,7 @@ public class SolrSearchService implements SearchService {
     }
 
     /**
-     * Given a list of strings in the format collection/timestamp/surt (as returned by the Solr field urlTimestamp), will
+     * Given a list of strings in the format "surt timestamp collection" (as returned by the Solr field surtTimestampCollection), will
      * return the one with the oldest timestamp
      */
     String getOldestUrlTimestamp(List <Object> urlstimestamps){
@@ -904,7 +921,7 @@ public class SolrSearchService implements SearchService {
         String oldestCollection = null;
 
         
-        List<Object> urlstimestamps = new ArrayList<Object>(doc.getFieldValues("urlTimestamp"));
+        List<Object> urlstimestamps = new ArrayList<Object>(doc.getFieldValues("surtTimestampCollection"));
         urlstimestamps = filterUrlTimestamps(urlstimestamps, to, from, siteSearchFilters, collectionSearch);
 
         // Sometimes after filtering we get no results
@@ -1006,10 +1023,13 @@ public class SolrSearchService implements SearchService {
             numberResults = solrDocumentList.size();
         }
 
+        long omitted = 0;
         for (SolrDocument doc : orderedDocs) {
 
             SearchResultSolrImpl searchResult = getSearchResultfromSolrDocument(doc,queryResponse,to,from,siteSearchFilters,collectionSearch,replyFields,titleMaxLength,snippetMaxLength);
             if(searchResult == null){
+                // none of the captures of the document matches every filter, see addCaptureFilters
+                omitted++;
                 continue;
             }
             searchResultArrayList.add(searchResult);
@@ -1018,6 +1038,7 @@ public class SolrSearchService implements SearchService {
         searchResults.setResults(diversifyByHost(searchResultArrayList));
         searchResults.setEstimatedNumberResults(estimatedNumberResults);
         searchResults.setNumberResults(numberResults);
+        searchResults.setOmittedNumberResults(omitted);
 
         if (searchQuery.isSpellcheck()) {
             searchResults.setSuggestedQuery(parseSuggestedQuery(queryResponse, searchQuery));
@@ -1189,11 +1210,9 @@ public class SolrSearchService implements SearchService {
      * textextracted to get a specific entry, so it will output at most one entry. Deduplication and snippet is
      * turned off for this query. Site search does not use this, it's handled by the other query function.
      *
-     * The collection segment of the urlTimestamp field isn't known upfront, so naively this needs a leading
-     * wildcard query (urlTimestamp:* /timestamp/surt), which forces Solr to walk its entire term dictionary and
-     * routinely blows past timeAllowed. To avoid that, this asks CDX (which indexes ahead of Solr) for the
-     * collection first, then queries Solr for the exact match. If CDX doesn't answer in time, has nothing, or
-     * the resulting exact match comes back empty, the document is treated as not found.
+     * The surtTimestampCollection field starts with the SURT and the timestamp, so the url and timestamp are a
+     * prefix of the value, and the collection (which isn't known) is whatever follows: a cheap prefix query, with
+     * no need to ask CDX for the collection first.
      */
     @Override
     public SearchResults query(SearchQuery searchQuery, boolean urlSearch) {
@@ -1209,7 +1228,6 @@ public class SolrSearchService implements SearchService {
 
         List<String> exactClauses = urls.stream()
                 .map(url -> buildQueryByUrlClause(url, tstamp))
-                .filter(Objects::nonNull)
                 .collect(Collectors.toList());
 
         if (exactClauses.isEmpty()) {
@@ -1223,28 +1241,12 @@ public class SolrSearchService implements SearchService {
     }
 
     /**
-     * Builds the queryByUrl clause for a single URL: an exact match on the collection CDX resolved, or null when
-     * CDX couldn't resolve one - the caller then treats that URL as not found.
+     * Builds the queryByUrl clause for a single URL: the captures whose surtTimestampCollection starts with its SURT
+     * and timestamp, "<surt> <timestamp> " followed by any collection.
      */
     private String buildQueryByUrlClause(String url, String tstamp) {
-        String collection = lookupCollectionViaCdx(url, tstamp);
-        if (collection == null) {
-            return null;
-        }
         String surt = URLNormalizers.canocalizeSurtUrl(url);
-        return "urlTimestamp:" + ClientUtils.escapeQueryChars(collection) + "/" + tstamp + "/"
-                + ClientUtils.escapeQueryChars(surt);
-    }
-
-    /**
-     * Asks CDX for the collection of an exact url+timestamp match. Returns null (the caller then treats the
-     * document as not found) when CDX isn't wired in, doesn't answer in time, or has no match.
-     */
-    private String lookupCollectionViaCdx(String url, String tstamp) {
-        if (cdxSearchService == null) {
-            return null;
-        }
-        return cdxSearchService.getCollectionForExactMatch(url, tstamp, queryByUrlCdxTimeoutMs);
+        return "surtTimestampCollection:" + ClientUtils.escapeQueryChars(surt + " " + tstamp + " ") + "*";
     }
 
     private SearchResults executeQueryByUrl(List<String> solrQueryForSites, SearchQuery searchQuery) {
@@ -1253,7 +1255,7 @@ public class SolrSearchService implements SearchService {
         applyTimeAllowed(solrQuery);
         solrQuery.set("q", String.join(" OR ", solrQueryForSites));
         solrQuery.addFilterQuery("-blocked:1");
-        solrQuery.set("fl", "id,type,tstamp,urlTimestamp,surt,titleString,collection,url");
+        solrQuery.set("fl", "id,type,tstamp,surtTimestampCollection,surt,titleString,collection,url");
         solrQuery.set("hl", "false");
         solrQuery.set("spellcheck", "false");
 

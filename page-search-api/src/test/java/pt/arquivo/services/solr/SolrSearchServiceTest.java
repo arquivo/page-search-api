@@ -20,7 +20,6 @@ import pt.arquivo.services.SearchResult;
 import pt.arquivo.services.SearchResultSolrImpl;
 import pt.arquivo.services.SearchResults;
 import pt.arquivo.services.SearchServiceConfiguration;
-import pt.arquivo.services.cdx.CDXSearchService;
 
 import java.io.IOException;
 import java.time.Year;
@@ -256,8 +255,8 @@ public class SolrSearchServiceTest {
         searchQuery.setTo("2006");
         SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
         assertThat(solrQuery.getFilterQueries()).contains(
-                "dateLatest:[ " + ClientUtils.escapeQueryChars("2005-01-01T00:00:00Z") + " TO * ]",
-                "dateOldest:[ * TO " + ClientUtils.escapeQueryChars("2006-12-31T23:59:59Z") + "]");
+                "capturedTimestamps:[" + ClientUtils.escapeQueryChars("2005-01-01T00:00:00Z") + " TO "
+                        + ClientUtils.escapeQueryChars("2006-12-31T23:59:59Z") + "]");
     }
 
     @Test
@@ -588,15 +587,15 @@ public class SolrSearchServiceTest {
 
     @Test
     public void timestampSurtTo_extractsCollectionTimestampAndSurt() {
-        String urlTimestamp = "COLLECTION1/20190101000000/(com,example,)/path";
+        String urlTimestamp = "(com,example,)/path 20190101000000 COLLECTION1";
         assertThat(service.timestampSurtToCollection(urlTimestamp)).isEqualTo("COLLECTION1");
         assertThat(service.timestampSurtToTimestamp(urlTimestamp)).isEqualTo("20190101000000");
         assertThat(service.timestampSurtToSurt(urlTimestamp)).isEqualTo("(com,example,)/path");
     }
 
     @Test
-    public void filterUrlTimestamps_dropsEntriesWithoutSlash() {
-        List<Object> urlstimestamps = new ArrayList<>(Arrays.asList("malformed-entry-no-slash"));
+    public void filterUrlTimestamps_dropsEntriesWithoutSpace() {
+        List<Object> urlstimestamps = new ArrayList<>(Arrays.asList("malformed-entry-no-space"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, null, null, null, null);
         assertThat(result).isEmpty();
     }
@@ -604,28 +603,28 @@ public class SolrSearchServiceTest {
     @Test
     public void filterUrlTimestamps_filtersBySiteSearch() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "COLLECTION1/20190101000000/(com,example,)/path1",
-                "COLLECTION1/20190101000000/(com,example,",
-                "COLLECTION1/20190101000000/(com,example,blog,)/path2",
-                "COLLECTION1/20190101000000/(com,other,)/path3"));
+                "(com,example,)/path1 20190101000000 COLLECTION1",
+                "(com,example, 20190101000000 COLLECTION1",
+                "(com,example,blog,)/path2 20190101000000 COLLECTION1",
+                "(com,other,)/path3 20190101000000 COLLECTION1"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, null, null,
                 SiteSearchFilter.parseAll(new String[] { "www.example.com" }), null);
         assertThat(result).containsExactly(
-                "COLLECTION1/20190101000000/(com,example,)/path1",
-                "COLLECTION1/20190101000000/(com,example,");
+                "(com,example,)/path1 20190101000000 COLLECTION1",
+                "(com,example, 20190101000000 COLLECTION1");
     }
 
     @Test
     public void filterUrlTimestamps_keepsSubdomainsForWildcardSiteSearch() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "COLLECTION1/20190101000000/(com,example,)/path1",
-                "COLLECTION1/20190101000000/(com,example,blog,)/path2",
-                "COLLECTION1/20190101000000/(com,other,)/path3"));
+                "(com,example,)/path1 20190101000000 COLLECTION1",
+                "(com,example,blog,)/path2 20190101000000 COLLECTION1",
+                "(com,other,)/path3 20190101000000 COLLECTION1"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, null, null,
                 SiteSearchFilter.parseAll(new String[] { "*.example.com" }), null);
         assertThat(result).containsExactly(
-                "COLLECTION1/20190101000000/(com,example,)/path1",
-                "COLLECTION1/20190101000000/(com,example,blog,)/path2");
+                "(com,example,)/path1 20190101000000 COLLECTION1",
+                "(com,example,blog,)/path2 20190101000000 COLLECTION1");
     }
 
     @Test
@@ -635,7 +634,7 @@ public class SolrSearchServiceTest {
 
         SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
 
-        assertThat(solrQuery.getFilterQueries()).contains("surts:\\(pt,sapo, OR surts:\\(pt,sapo,\\)*");
+        assertThat(solrQuery.getFilterQueries()).contains("surtDomains:\\(pt,sapo,\\)");
     }
 
     @Test
@@ -646,7 +645,7 @@ public class SolrSearchServiceTest {
         SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
 
         assertThat(solrQuery.getFilterQueries())
-                .contains("surts:\\(pt,sapo, OR surts:\\(pt,sapo,\\)* OR surts:\\(pt,sapo,*");
+                .contains("surtDomains:\\(pt,sapo,\\) OR surtDomains:\\(pt,sapo");
     }
 
     @Test
@@ -656,50 +655,50 @@ public class SolrSearchServiceTest {
 
         SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
 
-        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("surts:"));
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("surts:") || fq.startsWith("surtDomains:"));
     }
 
     @Test
     public void filterUrlTimestamps_filtersByTimeRange() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "COLLECTION1/20180101000000/(com,example,)/path1",
-                "COLLECTION1/20190101000000/(com,example,)/path2",
-                "COLLECTION1/20200101000000/(com,example,)/path3"));
+                "(com,example,)/path1 20180101000000 COLLECTION1",
+                "(com,example,)/path2 20190101000000 COLLECTION1",
+                "(com,example,)/path3 20200101000000 COLLECTION1"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, 20191231000000L, 20190101000000L, null, null);
-        assertThat(result).containsExactly("COLLECTION1/20190101000000/(com,example,)/path2");
+        assertThat(result).containsExactly("(com,example,)/path2 20190101000000 COLLECTION1");
     }
 
     @Test
     public void filterUrlTimestamps_filtersByCollection() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "COLLECTION1/20190101000000/(com,example,)/path1",
-                "COLLECTION2/20190101000000/(com,example,)/path2"));
+                "(com,example,)/path1 20190101000000 COLLECTION1",
+                "(com,example,)/path2 20190101000000 COLLECTION2"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, null, null, null,
                 new String[] { "COLLECTION1" });
-        assertThat(result).containsExactly("COLLECTION1/20190101000000/(com,example,)/path1");
+        assertThat(result).containsExactly("(com,example,)/path1 20190101000000 COLLECTION1");
     }
 
     @Test
     public void filterUrlTimestamps_filtersByCollectionWithTrailingWildcard() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "FAWP1/20190101000000/(com,example,)/path1",
-                "FAWP34/20190101000000/(com,example,)/path2",
-                "MAWP1/20190101000000/(com,example,)/path3"));
+                "(com,example,)/path1 20190101000000 FAWP1",
+                "(com,example,)/path2 20190101000000 FAWP34",
+                "(com,example,)/path3 20190101000000 MAWP1"));
         List<Object> result = service.filterUrlTimestamps(urlstimestamps, null, null, null,
                 new String[] { "FAWP*" });
         assertThat(result).containsExactly(
-                "FAWP1/20190101000000/(com,example,)/path1",
-                "FAWP34/20190101000000/(com,example,)/path2");
+                "(com,example,)/path1 20190101000000 FAWP1",
+                "(com,example,)/path2 20190101000000 FAWP34");
     }
 
     @Test
     public void getOldestUrlTimestamp_returnsEntryWithSmallestTimestamp() {
         List<Object> urlstimestamps = new ArrayList<>(Arrays.asList(
-                "COLLECTION1/20200101000000/(com,example,)/path1",
-                "COLLECTION1/20180101000000/(com,example,)/path2",
-                "COLLECTION1/20190101000000/(com,example,)/path3"));
+                "(com,example,)/path1 20200101000000 COLLECTION1",
+                "(com,example,)/path2 20180101000000 COLLECTION1",
+                "(com,example,)/path3 20190101000000 COLLECTION1"));
         assertThat(service.getOldestUrlTimestamp(urlstimestamps))
-                .isEqualTo("COLLECTION1/20180101000000/(com,example,)/path2");
+                .isEqualTo("(com,example,)/path2 20180101000000 COLLECTION1");
     }
 
     private static QueryResponse queryResponseWithCollation(String collation) {
@@ -752,7 +751,7 @@ public class SolrSearchServiceTest {
     private static SolrDocument docWithUrlTimestamp(String id, String urlTimestamp) {
         SolrDocument doc = new SolrDocument();
         doc.addField("id", id);
-        doc.addField("urlTimestamp", urlTimestamp);
+        doc.addField("surtTimestampCollection", urlTimestamp);
         return doc;
     }
 
@@ -797,7 +796,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_happyPath_mapsSolrDocumentToSearchResult() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         HttpSolrClient solrClient = mock(HttpSolrClient.class);
@@ -818,7 +817,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_propagatesTimeAllowedToEachSearchResult() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         HttpSolrClient solrClient = mock(HttpSolrClient.class);
@@ -846,7 +845,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_setsTimeAllowedOnSolrRequest() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         HttpSolrClient solrClient = mock(HttpSolrClient.class);
@@ -866,7 +865,7 @@ public class SolrSearchServiceTest {
     @Test
     public void query_truncatesTitleToDefaultMaxLengthWithEllipsis() throws Exception {
         String longTitle = StringUtils.repeat("a", 310);
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         doc.addField("titleString", longTitle);
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
@@ -884,7 +883,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_respectsCustomTitleMaxLength() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         doc.addField("titleString", "abcdefghij");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
@@ -903,7 +902,7 @@ public class SolrSearchServiceTest {
     @Test
     public void query_titleMaxLengthZeroDisablesTruncation() throws Exception {
         String longTitle = StringUtils.repeat("a", 310);
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         doc.addField("titleString", longTitle);
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
@@ -921,7 +920,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_doesNotAppendEllipsisWhenTitleShorterThanLimit() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         doc.addField("titleString", "short title");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
@@ -938,7 +937,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_usesHighlightSnippetWhenPresent() {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content", "hi <em>there</em>");
 
         String highlighted = service.getHighlightedText(queryResponse, "content", "doc-1", 300);
@@ -950,7 +949,7 @@ public class SolrSearchServiceTest {
     public void getHighlightedText_capsHighlightedSnippetEvenWhenSolrIgnoresFragsize() {
         // Guards against the Unified Highlighter returning something longer than hl.fragsize asked for (see
         // arquivo/pwa-technologies#1635) - the API must enforce snippetMaxLength itself regardless.
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         String longSnippet = "hi " + StringUtils.repeat("a", 300) + " <em>there</em>";
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content", longSnippet);
 
@@ -961,7 +960,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_truncationClosesADanglingEmTagInsteadOfCuttingMidTag() {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         // The match starts right before the cutoff, so a naive substring(0, 10) would land inside "<em>"
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content", "0123456789<em>match</em> more text");
 
@@ -972,7 +971,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_truncationClosesAStillOpenEmTag() {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content", "before <em>matched term</em> after");
 
         // Cuts in the middle of the highlighted term itself, leaving "<em>" open
@@ -983,7 +982,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_snippetMaxLengthZeroDisablesTruncationOfHighlightedSnippet() {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         String longSnippet = "hi " + StringUtils.repeat("a", 300) + " <em>there</em>";
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content", longSnippet);
 
@@ -994,7 +993,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_truncatesEachFragmentIndependentlyWhenMultipleSnippetsReturned() {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithHighlighting(doc, "content",
                 Arrays.asList("<em>first</em> match here", "<em>second</em> match here"));
 
@@ -1006,7 +1005,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_fallsBackToContentFieldWhenNoHighlight() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         SolrDocument contentDoc = new SolrDocument();
@@ -1024,7 +1023,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_fallbackQueryToleratesUnavailableShards() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         SolrDocument contentDoc = new SolrDocument();
@@ -1044,7 +1043,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_truncatesLongContentFallbackWithEllipsis() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         String longContent = String.join("", java.util.Collections.nCopies(600, "a"));
@@ -1063,7 +1062,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_fallbackRespectsCustomSnippetMaxLength() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         SolrDocument contentDoc = new SolrDocument();
@@ -1081,7 +1080,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_fallbackSnippetMaxLengthZeroDisablesTruncation() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         String longContent = String.join("", java.util.Collections.nCopies(600, "a"));
@@ -1100,7 +1099,7 @@ public class SolrSearchServiceTest {
 
     @Test
     public void getHighlightedText_fallbackSetsTimeAllowedOnSolrRequest() throws Exception {
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path");
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
         QueryResponse contentResponse = queryResponseWithResults(new SolrDocument());
 
@@ -1116,50 +1115,28 @@ public class SolrSearchServiceTest {
     }
 
     @Test
-    public void query_urlSearch_noCdxWired_reportsNotFound() throws Exception {
-        // No CDXSearchService is set, so this can't resolve a collection - the document is reported as not
-        // found instead of falling back to the old leading-wildcard query, which routinely blew past timeAllowed
-        HttpSolrClient solrClient = mock(HttpSolrClient.class);
-        service.solrClient = solrClient;
-
-        SearchQueryImpl searchQuery = new SearchQueryImpl("http://example.com");
-        searchQuery.setFrom("20190101000000");
-
-        SearchResults results = service.query(searchQuery, true);
-
-        verify(solrClient, never()).query(any(SolrQuery.class));
-        assertThat(results.getNumberResults()).isEqualTo(0);
-        assertThat(results.getEstimatedNumberResults()).isEqualTo(0);
-        // Regression: this used to leave getResults() null (setResults() was never called on this early-return
-        // path), NPEing in PageSearchController#extractedText's searchResultsArray.size() call
-        assertThat(results.getResults()).isNotNull().isEmpty();
-    }
-
-    @Test
-    public void query_urlSearch_cdxResolvesCollection_queriesExactMatchOnly() throws Exception {
-        CDXSearchService cdxSearchService = mock(CDXSearchService.class);
-        when(cdxSearchService.getCollectionForExactMatch(anyString(), anyString(), anyInt())).thenReturn("AWP1");
-        service.setCdxSearchService(cdxSearchService);
-
-        SolrDocument doc = docWithUrlTimestamp("doc-1", "AWP1/20190101000000/(com,example,)/path");
+    public void query_urlSearch_queriesTheUrlAndTimestampAsAPrefix() throws Exception {
+        // The collection of the capture isn't known, but it is the last part of the value: the url and the timestamp
+        // are a prefix of surtTimestampCollection, a trailing wildcard (no leading wildcard, no regex, no CDX lookup)
+        SolrDocument doc = docWithUrlTimestamp("doc-1", "(com,example,)/path 20190101000000 AWP1");
         QueryResponse queryResponse = queryResponseWithResults(doc);
 
         HttpSolrClient solrClient = mock(HttpSolrClient.class);
         when(solrClient.query(any(SolrQuery.class))).thenReturn(queryResponse);
         service.solrClient = solrClient;
 
-        SearchQueryImpl searchQuery = new SearchQueryImpl("http://example.com");
+        SearchQueryImpl searchQuery = new SearchQueryImpl("http://example.com/path");
         searchQuery.setFrom("20190101000000");
 
         SearchResults results = service.query(searchQuery, true);
 
-        // Exactly one query, an exact match on the collection CDX handed back - no wildcard, no regex
         ArgumentCaptor<SolrQuery> solrQueryCaptor = ArgumentCaptor.forClass(SolrQuery.class);
         verify(solrClient).query(solrQueryCaptor.capture());
         assertThat(solrQueryCaptor.getValue().getQuery())
-                .startsWith("urlTimestamp:AWP1/20190101000000/")
-                .doesNotContain("*")
-                .doesNotContain("/(");
+                .startsWith("surtTimestampCollection:")
+                .contains("20190101000000")
+                .endsWith("\\ *")
+                .doesNotContain(":*");
         assertThat(results.getResults()).hasSize(1);
 
         assertThat(solrQueryCaptor.getValue().get("shards.tolerant")).isEqualTo("true");
@@ -1168,13 +1145,7 @@ public class SolrSearchServiceTest {
     }
 
     @Test
-    public void query_urlSearch_cdxCollectionButExactMatchEmpty_reportsNotFound() throws Exception {
-        // CDX can be wrong (e.g. stale/mismatched collection) - an empty exact-match result is reported as
-        // "not found" without a broader regex query to fall back to
-        CDXSearchService cdxSearchService = mock(CDXSearchService.class);
-        when(cdxSearchService.getCollectionForExactMatch(anyString(), anyString(), anyInt())).thenReturn("WRONGCOLLECTION");
-        service.setCdxSearchService(cdxSearchService);
-
+    public void query_urlSearch_emptyResponse_reportsNotFound() throws Exception {
         QueryResponse emptyResponse = queryResponseWithResults();
 
         HttpSolrClient solrClient = mock(HttpSolrClient.class);
@@ -1186,11 +1157,129 @@ public class SolrSearchServiceTest {
 
         SearchResults results = service.query(searchQuery, true);
 
-        ArgumentCaptor<SolrQuery> solrQueryCaptor = ArgumentCaptor.forClass(SolrQuery.class);
-        verify(solrClient, times(1)).query(solrQueryCaptor.capture());
-        assertThat(solrQueryCaptor.getValue().getQuery()).startsWith("urlTimestamp:WRONGCOLLECTION/");
-
+        verify(solrClient, times(1)).query(any(SolrQuery.class));
         assertThat(results.getResults()).isEmpty();
+    }
+
+    @Test
+    public void convertSearchQuery_timeRangeAloneFiltersOnTheTimeOfEveryCapture() {
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setFrom("20150402");
+        searchQuery.setTo("20150403");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).contains(
+                "capturedTimestamps:[" + ClientUtils.escapeQueryChars("2015-04-02T00:00:00Z") + " TO "
+                        + ClientUtils.escapeQueryChars("2015-04-03T23:59:59Z") + "]");
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("attributeHashDay:"));
+    }
+
+    @Test
+    public void convertSearchQuery_collectionAndTimeRangeShareTheCapture() {
+        // 2015-04-02 is day 16527 and 2015-04-03 day 16528 since 1970-01-01
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setCollection(new String[] { "AWP12", "EAWP10-2" });
+        searchQuery.setFrom("20150402");
+        searchQuery.setTo("20150403");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).contains(
+                "attributeHashDay:[" + CaptureFields.attributeValue("C:AWP12", 16527) + " TO "
+                        + CaptureFields.attributeValue("C:AWP12", 16528) + "] OR attributeHashDay:["
+                        + CaptureFields.attributeValue("C:EAWP10-2", 16527) + " TO "
+                        + CaptureFields.attributeValue("C:EAWP10-2", 16528) + "]");
+        // the collections are in the key, they are not also asked of the document as a whole
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("collections:"));
+    }
+
+    @Test
+    public void convertSearchQuery_collectionWithAWildcardAndTimeRangeFallBackToTheDocument() {
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setCollection(new String[] { "FAWP*" });
+        searchQuery.setFrom("20150402");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).contains("collections:FAWP*");
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("attributeHashDay:"));
+        assertThat(solrQuery.getFilterQueries()).anyMatch(fq -> fq.startsWith("capturedTimestamps:["));
+    }
+
+    @Test
+    public void convertSearchQuery_hostAndTimeRangeShareTheCapture() {
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setSite(new String[] { "fccn.pt", "*.sapo.pt" });
+        searchQuery.setFrom("20150402");
+        searchQuery.setTo("20150403");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).contains(
+                "attributeHashDay:[" + CaptureFields.attributeValue("E:(pt,fccn,)", 16527) + " TO "
+                        + CaptureFields.attributeValue("E:(pt,fccn,)", 16528) + "] OR attributeHashDay:["
+                        + CaptureFields.attributeValue("S:(pt,sapo", 16527) + " TO "
+                        + CaptureFields.attributeValue("S:(pt,sapo", 16528) + "]");
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("surtDomains:"));
+    }
+
+    @Test
+    public void convertSearchQuery_hostCollectionAndTimeRangeTieTheTimeToTheHost() {
+        // only one pair can share the capture in the index: the host and the time. The collection is asked of the document
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setSite(new String[] { "fccn.pt" });
+        searchQuery.setCollection(new String[] { "AWP12" });
+        searchQuery.setFrom("20150402");
+        searchQuery.setTo("20150403");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).anyMatch(fq -> fq.startsWith("attributeHashDay:[") && !fq.contains(" OR "));
+        assertThat(solrQuery.getFilterQueries()).contains("collections:AWP12");
+    }
+
+    @Test
+    public void convertSearchQuery_urlPrefixAndTimeRangeShareTheCapture() {
+        // the URL and the time are matched in the same value of surtTimestampCollection: "<surt> <timestamp> <collection>"
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setSite(new String[] { "https://www.sapo.pt/some/path" });
+        searchQuery.setFrom("20150402");
+        searchQuery.setTo("20150403");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).anyMatch(fq -> fq.startsWith("surtTimestampCollection:/\\(pt,sapo,\\)\\/some\\/path[^ ]* ("));
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("surts:"));
+        assertThat(solrQuery.getFilterQueries()).anyMatch(fq -> fq.startsWith("capturedTimestamps:["));
+    }
+
+    @Test
+    public void convertSearchQuery_urlPrefixWithoutTimeIsAPrefixOfTheSurts() {
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setSite(new String[] { "https://www.sapo.pt/some/path" });
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).contains("surts:\\(pt,sapo,\\)\\/some\\/path*");
+    }
+
+    @Test
+    public void convertSearchQuery_tldWildcardHasNoKeyOfItsOwn() {
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setSite(new String[] { "*.pt" });
+        searchQuery.setFrom("20150402");
+        SolrQuery solrQuery = service.convertSearchQuery(searchQuery);
+        assertThat(solrQuery.getFilterQueries()).noneMatch(fq -> fq.startsWith("attributeHashDay:"));
+        assertThat(solrQuery.getFilterQueries()).contains("surtDomains:\\(pt");
+    }
+
+    @Test
+    public void parseQueryResponse_countsTheDocumentsWithNoMatchingCapture() {
+        // two documents come back, the second one has no capture inside the requested collection
+        SearchQueryImpl searchQuery = new SearchQueryImpl("sapo");
+        searchQuery.setCollection(new String[] { "AWP1" });
+        SolrDocument kept = docWithUrlTimestamp("doc-1", "(com,example,)/a 20190101000000 AWP1");
+        SolrDocument omitted = docWithUrlTimestamp("doc-2", "(com,example,)/b 20190101000000 AWP2");
+
+        HttpSolrClient solrClient = mock(HttpSolrClient.class);
+        try {
+            when(solrClient.query(any(SolrQuery.class))).thenReturn(queryResponseWithResults(kept, omitted));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        service.solrClient = solrClient;
+
+        SearchResults results = service.query(searchQuery);
+
+        assertThat(results.getResults()).hasSize(1);
+        assertThat(results.getOmittedNumberResults()).isEqualTo(1);
     }
 
     /**
@@ -1237,9 +1326,9 @@ public class SolrSearchServiceTest {
 
     @Test
     public void query_groupedResponse_flattensGroupsInOrderAndUsesMatchesForEstimatedCount() throws Exception {
-        SolrDocument doc1 = docWithUrlTimestamp("doc-1", "COLLECTION1/20190101010101/(com,example,)/path1");
-        SolrDocument doc2 = docWithUrlTimestamp("doc-2", "COLLECTION1/20190101010101/(com,other,)/path2");
-        SolrDocument doc3 = docWithUrlTimestamp("doc-3", "COLLECTION1/20190101010101/(com,third,)/path3");
+        SolrDocument doc1 = docWithUrlTimestamp("doc-1", "(com,example,)/path1 20190101010101 COLLECTION1");
+        SolrDocument doc2 = docWithUrlTimestamp("doc-2", "(com,other,)/path2 20190101010101 COLLECTION1");
+        SolrDocument doc3 = docWithUrlTimestamp("doc-3", "(com,third,)/path3 20190101010101 COLLECTION1");
         QueryResponse queryResponse = queryResponseWithGroups("titleOldest", 42,
                 Arrays.asList(new SolrDocument[]{doc1}, new SolrDocument[]{doc2, doc3}));
 

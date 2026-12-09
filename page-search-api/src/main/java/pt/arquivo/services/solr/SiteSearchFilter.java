@@ -10,8 +10,9 @@ import pt.arquivo.utils.URLNormalizers;
 
 /**
  * A single siteSearch value, turned into the SURT it restricts results to. The same rule is used for the Solr filter
- * query (against the surts field) and for picking the matching captures out of a document's urlTimestamp values, so
- * both always agree on what a site matches.
+ * query (against the surtDomains and surts fields, or the attributeHashDay key of the host when there is a time range)
+ * and for picking the matching captures out of a document's surtTimestampCollection values, so both always agree on
+ * what a site matches.
  * <ul>
  * <li>A host (sapo.pt, www.sapo.pt, https://www.sapo.pt) matches that host only, see
  * https://github.com/arquivo/pwa-technologies/issues/1014. The protocol and www. are ignored, as they are when
@@ -87,14 +88,57 @@ final class SiteSearchFilter {
         return filters.stream().anyMatch(filter -> filter.matches(candidateSurt));
     }
 
+    /**
+     * The doc-level Solr clause for this filter, true for a document that has a capture matching it (not necessarily
+     * one that also matches the other filters of the query): the host and its subdomains are terms of surtDomains, a
+     * URL prefix is a prefix of a surts value.
+     */
     String toSolrClause() {
-        String escapedSurt = ClientUtils.escapeQueryChars(surt);
         switch (scope) {
             case HOST:
-                return "surts:" + escapedSurt + " OR surts:" + ClientUtils.escapeQueryChars(surt + ")") + "*";
+                return "surtDomains:" + ClientUtils.escapeQueryChars(hostSection());
+            case SUBDOMAINS:
+                return "surtDomains:" + ClientUtils.escapeQueryChars(subdomainsTerm());
             default:
-                return "surts:" + escapedSurt + "*";
+                return "surts:" + ClientUtils.escapeQueryChars(surt) + "*";
         }
+    }
+
+    /**
+     * The attributeHashDay key of the captures this filter matches, "E:(pt,sapo,)" for exactly a host and "S:(pt,sapo"
+     * for a host and its subdomains, or null when there is none (a URL prefix, or every host of a TLD, which has no key
+     * of its own). With a key, a time range is exact: see {@link CaptureFields#attributeRange}.
+     */
+    String attributeKey() {
+        switch (scope) {
+            case HOST:
+                return CaptureFields.hostSurt(surt) == null ? null : "E:" + hostSection();
+            case SUBDOMAINS:
+                String term = subdomainsTerm();
+                return CaptureFields.hostSurt(surt) == null || term.indexOf(',') < 0 ? null : "S:" + term;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * The SURT every URL matched by this filter starts with, when it is a URL with a path (a prefix of the URL), else
+     * null. With it, a time range can be tied to the capture of the URL: see {@link CaptureFields#urlPrefixRange}.
+     */
+    String urlPrefix() {
+        return scope == Scope.URL_PREFIX ? surt : null;
+    }
+
+    /** The host SURT without its closing ",)": (pt,sapo,) becomes (pt,sapo - the term of surtDomains for a host and its subdomains. */
+    private String subdomainsTerm() {
+        String host = hostSection();
+        return host.endsWith(",)") ? host.substring(0, host.length() - 2) : host;
+    }
+
+    /** The host section of the SURT of the filter, (pt,sapo,) for (pt,sapo, - or the SURT itself when it has none. */
+    private String hostSection() {
+        String host = CaptureFields.hostSurt(surt);
+        return host == null ? surt : host;
     }
 
     boolean matches(String candidateSurt) {

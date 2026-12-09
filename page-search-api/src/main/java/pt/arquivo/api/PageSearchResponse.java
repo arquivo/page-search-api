@@ -43,6 +43,13 @@ public class PageSearchResponse implements ApiResponse {
     @JsonProperty("estimated_nr_results")
     private long estimatedNumberResults;
 
+    @Schema(description = "Number of results of this page that were left out because none of their captures matches every "
+            + "filter of the query. It can only be above 0 when the query combines filters that the index cannot tie to the "
+            + "same capture, e.g. a collection and a site and a date range together. The results it counts are not in "
+            + "response_items, and the page then holds fewer than maxItems.")
+    @JsonProperty("omitted_nr_results")
+    private Long omittedNumberResults;
+
     // Typed as the SearchQuery interface, which doesn't carry the JSON names, so the schema comes from the implementation
     @Schema(implementation = SearchQueryImpl.class, description = "The parameters the search ran with, after defaults "
             + "and limits were applied, named as the query parameters. Only replied when searching by q.")
@@ -110,6 +117,14 @@ public class PageSearchResponse implements ApiResponse {
 
     public void setEstimatedNumberResults(long estimatedNumberResults) {
         this.estimatedNumberResults = estimatedNumberResults;
+    }
+
+    public Long getOmittedNumberResults() {
+        return omittedNumberResults;
+    }
+
+    public void setOmittedNumberResults(Long omittedNumberResults) {
+        this.omittedNumberResults = omittedNumberResults;
     }
 
     public SearchQuery getRequestParameters() {

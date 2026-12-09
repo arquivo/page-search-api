@@ -8,6 +8,12 @@ public class SearchResults {
     private long numberResults;
     private boolean lastPageResults = false;
 
+    /**
+     * Documents Solr returned for the page that were left out because none of their captures matches every filter of
+     * the query (e.g. a collection and a domain that no single capture satisfies), see SolrSearchService.
+     */
+    private long omittedNumberResults;
+
     /** Spelling correction for the query, null when spellcheck wasn't requested or the query looks well spelled. */
     private String suggestedQuery;
 
@@ -54,6 +60,14 @@ public class SearchResults {
 
     public void setEstimatedNumberResults(long estimatedNumberResults) {
         this.estimatedNumberResults = estimatedNumberResults;
+    }
+
+    public long getOmittedNumberResults() {
+        return omittedNumberResults;
+    }
+
+    public void setOmittedNumberResults(long omittedNumberResults) {
+        this.omittedNumberResults = omittedNumberResults;
     }
 
     public long getNumberResults() {

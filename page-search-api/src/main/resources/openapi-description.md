@@ -26,6 +26,11 @@ A site matches that host only, e.g. `siteSearch=sapo.pt`. Prefix it with `*.` to
 - **Pagination**: `maxItems` results are returned per page (50 by default, at most 500), starting at `offset`.
   `next_page` and `previous_page` link to the neighbouring pages. `estimated_nr_results` is an approximate count of
   the matching pages.
+- **Omitted results**: a page can be found by `collection`, `siteSearch` and `from`/`to` without any single capture of
+  it matching all of them together. The index ties a date range to the same capture as a collection, as a site (a host,
+  `*.` and its subdomains, or a URL with a path), but it cannot do so for a collection and a site together, so such
+  pages are left out of `response_items` and counted in `omitted_nr_results`, and the page may have fewer than
+  `maxItems` results.
 - **Deduplication**: pages are grouped by `dedupField` (the title, or the URL when searching within a site) and only
   the newest `dedupValue` results of each group are returned. `dedupValue=-1` turns deduplication off.
 - **Fields**: `fields` restricts each result to the listed fields. Listing `spellcheck` also asks for a spelling

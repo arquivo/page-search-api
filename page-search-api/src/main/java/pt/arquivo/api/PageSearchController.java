@@ -335,6 +335,7 @@ public class PageSearchController {
         pageSearchResponse.setResponseItems(searchResults.getResults());
         pageSearchResponse.setEstimatedNumberResults(searchResults.getEstimatedNumberResults());
         pageSearchResponse.setTotalItems(searchResults.getNumberResults());
+        pageSearchResponse.setOmittedNumberResults(searchResults.getOmittedNumberResults());
 
         boolean lastPage = searchResults.isLastPageResults();
         boolean firstPage = offset <= 0;

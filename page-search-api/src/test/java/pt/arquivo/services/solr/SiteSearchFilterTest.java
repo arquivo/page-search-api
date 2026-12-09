@@ -11,7 +11,7 @@ public class SiteSearchFilterTest {
 
     @Test
     public void host_ignoresProtocolAndWww() {
-        String expected = "surts:\\(pt,sapo, OR surts:\\(pt,sapo,\\)*";
+        String expected = "surtDomains:\\(pt,sapo,\\)";
         assertThat(SiteSearchFilter.parse("http://www.sapo.pt").toSolrClause()).isEqualTo(expected);
         assertThat(SiteSearchFilter.parse("https://www.sapo.pt").toSolrClause()).isEqualTo(expected);
         assertThat(SiteSearchFilter.parse("http://sapo.pt").toSolrClause()).isEqualTo(expected);
@@ -34,7 +34,7 @@ public class SiteSearchFilterTest {
     @Test
     public void wildcard_matchesHostAndAllSubdomains() {
         SiteSearchFilter filter = SiteSearchFilter.parse("*.sapo.pt");
-        assertThat(filter.toSolrClause()).isEqualTo("surts:\\(pt,sapo,*");
+        assertThat(filter.toSolrClause()).isEqualTo("surtDomains:\\(pt,sapo");
         assertThat(filter.matches("(pt,sapo,")).isTrue();
         assertThat(filter.matches("(pt,sapo,)/noticias/")).isTrue();
         assertThat(filter.matches("(pt,sapo,blogs,delitodeopiniao,)/post.html")).isTrue();
@@ -43,8 +43,8 @@ public class SiteSearchFilterTest {
 
     @Test
     public void wildcard_ignoresProtocolAndWww() {
-        assertThat(SiteSearchFilter.parse("*.www.sapo.pt").toSolrClause()).isEqualTo("surts:\\(pt,sapo,*");
-        assertThat(SiteSearchFilter.parse(" *.sapo.pt ").toSolrClause()).isEqualTo("surts:\\(pt,sapo,*");
+        assertThat(SiteSearchFilter.parse("*.www.sapo.pt").toSolrClause()).isEqualTo("surtDomains:\\(pt,sapo");
+        assertThat(SiteSearchFilter.parse(" *.sapo.pt ").toSolrClause()).isEqualTo("surtDomains:\\(pt,sapo");
     }
 
     @Test
@@ -63,6 +63,20 @@ public class SiteSearchFilterTest {
     }
 
     @Test
+    public void attributeKey_isTheHostOrItsSubdomainsKeyOfTheCaptures() {
+        assertThat(SiteSearchFilter.parse("https://www.fccn.pt").attributeKey()).isEqualTo("E:(pt,fccn,)");
+        assertThat(SiteSearchFilter.parse("filesender.fccn.pt").attributeKey()).isEqualTo("E:(pt,fccn,filesender,)");
+        assertThat(SiteSearchFilter.parse("*.fccn.pt").attributeKey()).isEqualTo("S:(pt,fccn");
+        assertThat(SiteSearchFilter.parse("*.www.fccn.pt").attributeKey()).isEqualTo("S:(pt,fccn");
+    }
+
+    @Test
+    public void attributeKey_isMissingForUrlPrefixesAndForWholeTlds() {
+        assertThat(SiteSearchFilter.parse("https://www.sapo.pt/some/path").attributeKey()).isNull();
+        assertThat(SiteSearchFilter.parse("*.pt").attributeKey()).isNull();
+    }
+
+    @Test
     public void blankValues_restrictNothing() {
         assertThat(SiteSearchFilter.parse("")).isNull();
         assertThat(SiteSearchFilter.parse(" ")).isNull();
@@ -74,7 +88,7 @@ public class SiteSearchFilterTest {
     public void toFilterQuery_joinsSitesWithOr() {
         List<SiteSearchFilter> filters = SiteSearchFilter.parseAll(new String[] { "publico.pt", "*.iol.pt" });
         assertThat(SiteSearchFilter.toFilterQuery(filters)).isEqualTo(
-                "surts:\\(pt,publico, OR surts:\\(pt,publico,\\)* OR surts:\\(pt,iol,*");
+                "surtDomains:\\(pt,publico,\\) OR surtDomains:\\(pt,iol");
     }
 
     @Test
